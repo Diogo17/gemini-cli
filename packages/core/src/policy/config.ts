@@ -20,7 +20,7 @@ import {
 } from './types.js';
 import type { PolicyEngine } from './policy-engine.js';
 import { loadPoliciesFromToml, type PolicyFileError } from './toml-loader.js';
-import { buildArgsPatterns, isSafeRegExp } from './utils.js';
+import { buildArgsPatterns, escapeRegex, isSafeRegExp } from './utils.js';
 import toml from '@iarna/toml';
 import {
   MessageBusType,
@@ -31,13 +31,16 @@ import { coreEvents } from '../utils/events.js';
 import { debugLogger } from '../utils/debugLogger.js';
 import { SHELL_TOOL_NAMES } from '../utils/shell-utils.js';
 import {
+  EDIT_TOOL_NAME,
   SHELL_TOOL_NAME,
   TOOLS_REQUIRING_NARROWING,
+  WRITE_FILE_TOOL_NAME,
 } from '../tools/tool-names.js';
 import { isNodeError } from '../utils/errors.js';
 import { MCP_TOOL_PREFIX } from '../tools/mcp-tool.js';
 
 import { isDirectorySecure } from '../utils/security.js';
+import { resolveToRealPath } from '../utils/paths.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -84,6 +87,102 @@ export const ALLOWED_MCP_SERVER_PRIORITY = USER_POLICY_TIER + 0.1;
 // Workspace tier (3) + high priority (950/1000) = ALWAYS_ALLOW_PRIORITY
 export const ALWAYS_ALLOW_PRIORITY =
   WORKSPACE_POLICY_TIER + ALWAYS_ALLOW_PRIORITY_OFFSET;
+
+export const PLAN_MODE_PLANS_DIR_RULE_SOURCE =
+  'PlanModePlansDirectory (Dynamic)';
+export const PLAN_MODE_PLANS_DIR_ALLOW_PRIORITY =
+  DEFAULT_POLICY_TIER + 0.066;
+
+function resolveToRealPathForPattern(
+  dir: string,
+  fallbackNormalize: (path: string) => string,
+): string {
+  try {
+    return resolveToRealPath(dir);
+  } catch {
+    return fallbackNormalize(dir);
+  }
+}
+
+function resolvePlansDirForPolicyPattern(dir: string): string {
+  if (/^[\\/]{2}[^\\/]+[\\/]+[^\\/]+/.test(dir)) {
+    return process.platform === 'win32'
+      ? resolveToRealPathForPattern(dir, path.win32.normalize)
+      : path.win32.normalize(dir);
+  }
+
+  if (/^[a-zA-Z]:[\\/]/.test(dir)) {
+    return process.platform === 'win32'
+      ? resolveToRealPathForPattern(dir, path.win32.normalize)
+      : path.win32.normalize(dir);
+  }
+
+  if (dir.startsWith('/')) {
+    return process.platform === 'win32'
+      ? path.posix.normalize(dir)
+      : resolveToRealPathForPattern(dir, path.posix.normalize);
+  }
+
+  return resolveToRealPathForPattern(dir, path.normalize);
+}
+
+function joinEscapedPathSegments(segments: string[]): string {
+  return segments.map((segment) => escapeRegex(segment)).join('[\\\\/]+');
+}
+
+function buildDirectMarkdownInDirectoryArgsPattern(dir: string): RegExp {
+  const resolvedDir = resolvePlansDirForPolicyPattern(dir);
+  const uncMatch = resolvedDir.match(
+    /^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)(?:[\\/]+(.*))?$/,
+  );
+  const driveMatch = resolvedDir.match(/^([a-zA-Z]:)[\\/]*(.*)$/);
+
+  let dirPattern: string;
+  if (uncMatch) {
+    const [, server, share, rest = ''] = uncMatch;
+    dirPattern = [
+      '(?:/{2,}|\\\\{4,})',
+      escapeRegex(server),
+      '[\\\\/]+',
+      escapeRegex(share),
+      ...rest
+        .split(/[\\/]+/)
+        .filter(Boolean)
+        .flatMap((segment) => ['[\\\\/]+', escapeRegex(segment)]),
+    ].join('');
+  } else if (driveMatch) {
+    const [, drive, rest] = driveMatch;
+    const segments = rest.split(/[\\/]+/).filter(Boolean);
+    dirPattern =
+      escapeRegex(drive) +
+      (segments.length > 0
+        ? `[\\\\/]+${joinEscapedPathSegments(segments)}`
+        : '');
+  } else {
+    const hasRootPrefix = /^[\\/]/.test(resolvedDir);
+    const segments = resolvedDir.split(/[\\/]+/).filter(Boolean);
+    dirPattern =
+      (hasRootPrefix ? '[\\\\/]+' : '') + joinEscapedPathSegments(segments);
+  }
+
+  return new RegExp(
+    `\\x00${escapeRegex('"file_path":"')}${dirPattern}[\\\\/]+[^"\\\\/]+\\.md${escapeRegex('"')}\\x00`,
+  );
+}
+
+export function createPlanModePlansDirectoryRules(
+  plansDir: string,
+): PolicyRule[] {
+  const argsPattern = buildDirectMarkdownInDirectoryArgsPattern(plansDir);
+  return [WRITE_FILE_TOOL_NAME, EDIT_TOOL_NAME].map((toolName) => ({
+    toolName,
+    argsPattern,
+    decision: PolicyDecision.ALLOW,
+    priority: PLAN_MODE_PLANS_DIR_ALLOW_PRIORITY,
+    modes: [ApprovalMode.PLAN],
+    source: PLAN_MODE_PLANS_DIR_RULE_SOURCE,
+  }));
+}
 
 /**
  * Returns the fractional priority of ALWAYS_ALLOW_PRIORITY scaled to 1000.
