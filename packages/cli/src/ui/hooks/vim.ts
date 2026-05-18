@@ -1486,6 +1486,17 @@ export function useVim(buffer: TextBuffer, onSubmit?: (value: string) => void) {
             // Unknown command, clear count and pending states
             dispatch({ type: 'CLEAR_PENDING_STATES' });
 
+            // In NORMAL mode, printable keys that are not vim commands should
+            // be ignored instead of falling through to text insertion.
+            if (
+              normalizedKey.insertable &&
+              !normalizedKey.ctrl &&
+              !normalizedKey.alt &&
+              !normalizedKey.cmd
+            ) {
+              return true;
+            }
+
             // Not handled by vim so allow other handlers to process it.
             return false;
           }
