@@ -63,7 +63,6 @@ const external = [
   '@lydell/node-pty-win32-arm64',
   '@lydell/node-pty-win32-x64',
   '@github/keytar',
-  '@google/gemini-cli-devtools',
 ];
 
 const baseConfig = {
@@ -102,6 +101,10 @@ const cliConfig = {
   plugins: createWasmPlugins(),
   alias: {
     'is-in-ci': path.resolve(__dirname, 'packages/cli/src/patches/is-in-ci.ts'),
+    '@google/gemini-cli-devtools': path.resolve(
+      __dirname,
+      'packages/devtools/dist/src/index.js',
+    ),
     ...commonAliases,
   },
   metafile: true,
