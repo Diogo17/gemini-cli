@@ -23,6 +23,7 @@ import {
   stripShellWrapper,
   normalizeCommand,
   hasRedirection,
+  hasEnvPrefix,
   resolveExecutable,
 } from './shell-utils.js';
 import path from 'node:path';
@@ -273,6 +274,10 @@ describe('hasRedirection', () => {
     expect(hasRedirection('ls -la')).toBe(false);
   });
 
+  it('should detect redirection within a subshell', () => {
+    expect(hasRedirection('(ls > output.txt)')).toBe(true);
+  });
+
   it('should return false for pipes (pipes are not redirections in this context)', () => {
     // Note: pipes are often handled separately by splitCommands, but checking here confirms they don't trigger "redirection" flag if we don't want them to.
     // However, the current implementation checks for 'redirected_statement' nodes.
@@ -283,6 +288,12 @@ describe('hasRedirection', () => {
   it('should return false when redirection characters are inside quotes in bash', () => {
     mockPlatform.mockReturnValue('linux');
     expect(hasRedirection('echo "a > b"')).toBe(false);
+  });
+
+  it('should not detect redirection in chained commands', () => {
+    expect(hasRedirection('cmd1 && echo hello > world')).toBe(false);
+    expect(hasRedirection('echo hello > world || cmd2')).toBe(false);
+    expect(hasRedirection('cmd1 ; echo hello > world')).toBe(false);
   });
 });
 
@@ -325,6 +336,12 @@ describe('splitCommands', () => {
       'ls -l',
       'git status',
     ]);
+  });
+
+  it('should handle subshells', () => {
+    // Current behavior check: we want to see if it splits into sub-parts
+    // or keeps the subshell as one part.
+    expect(splitCommands('(ls -la > output.txt)')).toEqual(['ls -la']);
   });
 
   it('should filter out redirection tokens but keep command parts', () => {
@@ -644,5 +661,47 @@ describe('resolveExecutable', () => {
     mockPlatform.mockReturnValue('linux');
 
     expect(resolveExecutable('anything')).toBeUndefined();
+  });
+});
+
+describe('hasEnvPrefix', () => {
+  it('should detect simple environment variable assignments', () => {
+    expect(hasEnvPrefix('FOO=bar cmd')).toBe(true);
+    expect(hasEnvPrefix('FOO=bar')).toBe(true);
+    expect(hasEnvPrefix('FOO=bar baz=qux cmd')).toBe(true);
+  });
+
+  it('should detect quoted environment variable assignments', () => {
+    expect(hasEnvPrefix('FOO="bar baz" cmd')).toBe(true);
+    expect(hasEnvPrefix("FOO='bar baz' cmd")).toBe(true);
+  });
+
+  it('should detect environment variable assignments using env', () => {
+    expect(hasEnvPrefix('env FOO=bar cmd')).toBe(true);
+    expect(hasEnvPrefix('FOO=bar env cmd')).toBe(true);
+    expect(hasEnvPrefix('env FOO="bar baz" cmd')).toBe(true);
+    expect(hasEnvPrefix('env cmd')).toBe(true);
+  });
+
+  it('should detect environment variable assignments with command substitution', () => {
+    expect(hasEnvPrefix('FOO=$(rm -rf /) cmd')).toBe(true);
+    expect(hasEnvPrefix('FOO=`ls` cmd')).toBe(true);
+  });
+
+  it('should handle fallback regex cases', () => {
+    // When bash parser is not available or for other shells
+    expect(hasEnvPrefix('  env  ')).toBe(true);
+    expect(hasEnvPrefix('VAR=val')).toBe(true);
+  });
+
+  it('should not detect environment variables used in the command', () => {
+    expect(hasEnvPrefix('echo $FOO')).toBe(false);
+    expect(hasEnvPrefix('echo "${FOO}"')).toBe(false);
+  });
+
+  it('should not detect environment variables in chained commands', () => {
+    expect(hasEnvPrefix('FOO=bar cmd && cmd2')).toBe(false);
+    expect(hasEnvPrefix('cmd1 || FOO=bar cmd2')).toBe(false);
+    expect(hasEnvPrefix('cmd1 ; FOO=bar cmd2')).toBe(false);
   });
 });

@@ -187,6 +187,7 @@ interface CommandParseResult {
   details: ParsedCommandDetail[];
   hasError: boolean;
   hasRedirection?: boolean;
+  hasEnvPrefix?: boolean;
 }
 
 const POWERSHELL_COMMAND_ENV = '__GCLI_POWERSHELL_COMMAND__';
@@ -519,6 +520,8 @@ export function parseBashCommandDetails(
   return {
     details: details.sort((a, b) => a.startIndex - b.startIndex),
     hasError,
+    hasRedirection: hasRedirection(command),
+    hasEnvPrefix: hasEnvPrefix(command),
   };
 }
 
@@ -767,7 +770,37 @@ export function hasRedirection(command: string): boolean {
     const tree = parseCommandTree(command);
     if (!tree) return fallbackCheck();
 
-    const stack: Node[] = [tree.rootNode];
+    const root = tree.rootNode;
+    // tree-sitter-bash wraps everything in a program/document root.
+    // We check if the command contains any compound structures like lists or pipelines
+    // at the top level (or wrapped in redirected statements), in which case we
+    // return false to allow the policy engine to split them.
+    const compoundStack: Node[] = [root];
+    // If there are multiple top-level commands (e.g. separated by ';'), return false to split.
+    if (root.namedChildCount > 1) {
+      return false;
+    }
+
+    while (compoundStack.length > 0) {
+      const current = compoundStack.pop()!;
+      if (
+        current.type === 'list' ||
+        current.type === 'pipeline' ||
+        current.type === 'command_execution_list'
+      ) {
+        return false;
+      }
+      // Traverse into children, but stop at subshells as they are considered atomic for splitting.
+      if (current.type !== 'subshell') {
+        for (let i = current.childCount - 1; i >= 0; i -= 1) {
+          const child = current.child(i);
+          if (child) compoundStack.push(child);
+        }
+      }
+    }
+
+    // Now check for redirection anywhere in the tree.
+    const stack: Node[] = [root];
     while (stack.length > 0) {
       const current = stack.pop()!;
       if (
@@ -776,6 +809,73 @@ export function hasRedirection(command: string): boolean {
         current.type === 'heredoc_redirect' ||
         current.type === 'herestring_redirect'
       ) {
+        return true;
+      }
+      for (let i = current.childCount - 1; i >= 0; i -= 1) {
+        const child = current.child(i);
+        if (child) stack.push(child);
+      }
+    }
+    return false;
+  }
+
+  return fallbackCheck();
+}
+
+/**
+ * Checks if a command contains environment variable prefixes (e.g. `FOO=bar cmd`).
+ */
+export function hasEnvPrefix(command: string): boolean {
+  const fallbackCheck = () => {
+    const trimmed = command.trim();
+    return (
+      /^[a-zA-Z_][a-zA-Z0-9_]*=/.test(trimmed) || /^env(?:\s+|$)/.test(trimmed)
+    );
+  };
+
+  const configuration = getShellConfiguration();
+
+  if (configuration.shell === 'bash' && bashLanguage) {
+    const tree = parseCommandTree(command);
+    if (!tree) return fallbackCheck();
+
+    const root = tree.rootNode;
+    // tree-sitter-bash wraps everything in a program/document root.
+    // We check if the command contains any compound structures like lists or pipelines
+    // at the top level (or wrapped in redirected statements), in which case we
+    // return false to allow the policy engine to split them.
+    const compoundStack: Node[] = [root];
+    // If there are multiple top-level commands (e.g. separated by ';'), return false to split.
+    if (root.namedChildCount > 1) {
+      return false;
+    }
+
+    while (compoundStack.length > 0) {
+      const current = compoundStack.pop()!;
+      if (
+        current.type === 'list' ||
+        current.type === 'pipeline' ||
+        current.type === 'command_execution_list'
+      ) {
+        return false;
+      }
+      // Traverse into children, but stop at subshells as they are considered atomic for splitting.
+      if (current.type !== 'subshell') {
+        for (let i = current.childCount - 1; i >= 0; i -= 1) {
+          const child = current.child(i);
+          if (child) compoundStack.push(child);
+        }
+      }
+    }
+
+    // Now check for environment variable assignments anywhere in the tree.
+    const stack: Node[] = [root];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      if (current.type === 'variable_assignment') {
+        return true;
+      }
+      if (current.type === 'command_name' && current.text === 'env') {
         return true;
       }
       for (let i = current.childCount - 1; i >= 0; i -= 1) {
