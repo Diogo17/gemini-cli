@@ -687,6 +687,17 @@ describe('RipGrepTool', () => {
     it('should throw an error if ripgrep is not available', async () => {
       vi.mocked(mockConfig.getRipgrepPath).mockResolvedValue(null);
 
+      // Simulate that executing 'rg --version' fails synchronously
+      mockSpawn.mockImplementationOnce(() => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const cp = new EventEmitter() as any;
+        cp.stdout = new Readable({ read() {} });
+        cp.stderr = new Readable({ read() {} });
+        // Emit the error immediately
+        process.nextTick(() => cp.emit('error', new Error('spawn rg ENOENT')));
+        return cp as ChildProcess;
+      });
+
       const params: RipGrepToolParams = { pattern: 'world' };
       const invocation = grepTool.build(params);
 
